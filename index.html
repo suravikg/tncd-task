@@ -518,7 +518,7 @@ textarea.field-input{resize:vertical;min-height:64px}
     <button class="login-btn" onclick="doLogin()">Sign In →</button>
     <div class="login-error" id="login-error">Invalid username or password</div>
 
-    <div class="login-version">TNCD Task Tracker · v53</div>
+    <div class="login-version">TNCD Task Tracker · v54</div>
   </div>
 </div>
 <div id="offline-banner">📡 Offline — showing cached data · Changes will sync when connected</div>
@@ -2656,9 +2656,9 @@ function renderNavByRole(){
       tabsEl.appendChild(mkTab(p[0],p[1],currentTab===p[1]));
     });
     bnavEl.appendChild(mkBnav('&#9776;','All Tasks',function(){setNav('list',this);},currentNav==='list'&&currentNav!=='dashboard'));
-    bnavEl.appendChild(mkBnav('&#128196;','Report',function(){openReport();},false));
+    bnavEl.appendChild(mkBnav('&#128197;','Schedule',function(){openPM2('schedule');},false));
     bnavEl.appendChild(mkBnav('&#128202;','Proj Master',function(){openProjMaster();},false));
-    bnavEl.appendChild(mkBnav('&#128197;','Schedule',function(){openPM2();},false));
+    bnavEl.appendChild(mkBnav('&#128196;','Report',function(){openReport();},false));
     bnavEl.appendChild(mkBnav('&#129302;','AI',function(){openAI();},false));
     } else {
     // Member: no top tabs — all navigation is in bottom nav
@@ -3593,10 +3593,10 @@ function renderDesktopSidebar(){
     {icon:'&#9776;', label:'All Tasks',   fn:"setTab('all',null);setNav('list',null)",      active:currentTab==='all'&&currentNav==='list'&&currentNav!=='dashboard'},
     {icon:'&#127937;',label:'By Priority',fn:"setTab('priority',null);setNav('list',null)", active:currentTab==='priority'},
     {icon:'&#8212;',  label:'',           divider:true},
+    {icon:'&#128197;',label:'Schedule',fn:"openPM2('schedule')",active:false},
+    {icon:'&#128202;',label:'Project Master',fn:'openProjMaster()',active:false},
     {icon:'&#128196;',label:'Reports',    fn:'openReport()',      active:false},
     {icon:'&#128200;',label:'Performance',fn:'openPerfReport()',  active:false, adminOnly:true},
-    {icon:'&#128202;',label:'Project Master',fn:'openProjMaster()',active:false},
-    {icon:'&#128197;',label:'Schedule',fn:'openPM2()',active:false},
     {icon:'&#129302;',label:'AI Analyse',fn:'openAI()',active:false},
   ];
   if(!admin) navItems=navItems.filter(function(n){return !n.adminOnly;});
@@ -9896,6 +9896,183 @@ function pm2ReportsHTML(){
 }
 
 // ═══════════════════════════════════════════
+// ═══ v54: CONSOLIDATION — Project Master (3 tabs) · Schedule (tracking) · Reports · milestone-task sync ═══
+var PM2_MSMARK='MS|';
+function pm54Owner(){try{return (typeof members!=='undefined'&&members[0])||'';}catch(e){return '';}}
+// ---- stages come from the schedule only
+(function(){
+  var _ps=projectStage;
+  projectStage=function(p){
+    try{
+      pm2Load();
+      var q=pm2.projects.find(function(x){return (x.name||'').toLowerCase()===String(p).toLowerCase();});
+      if(q){
+        var a=q.act||{};
+        var rows=pm2Rows(q);
+        var last=rows[rows.length-1];
+        if(a.RERA&&a.RERA.finish) return 'Completed';
+        if(a.LPA&&(a.LPA.finish||a.LPA.start)) return 'In Approval';
+        return 'Yet to Start';
+      }
+    }catch(e){}
+    return _ps(p);
+  };
+})();
+// ---- milestone tasks (one per milestone), kept in sync with the schedule
+function pm54MsTasks(p){var pre=PM2_MSMARK+p.id+'|';return tasks.filter(function(t){return t.category==='Milestone'&&(t.remarks||'').indexOf(pre)===0;});}
+function pm54Status(a){return a&&a.finish?'Completed':(a&&a.start?'In Progress':'Yet to Start');}
+function pm54Sync(p){
+  if(!p||typeof tasks==='undefined')return;
+  var rows=pm2Rows(p),changed=false;
+  rows.forEach(function(r){
+    if(r.key==='LR')return;
+    var id='MST_'+p.id+'_'+r.key,t=tasks.find(function(x){return x.taskId===id;});
+    var a=(p.act&&p.act[r.key])||{};
+    var vals={project:p.name,title:r.name+' (Milestone)',category:'Milestone',priority:'High',
+      planStart:r.rS||'',planFinish:r.rF||'',targetDur:r.dur||null,
+      actualStart:a.start||'',actualFinish:a.finish||'',actualDur:(a.start&&a.finish)?Math.max(0,pmDiff(a.start,a.finish)):null,
+      status:pm54Status(a),remarks:PM2_MSMARK+p.id+'|'+r.key+'|'+r.name+'|M'};
+    if(!t){
+      t=Object.assign({taskId:id,assignedTo:pm54Owner(),isSubtask:false,lastUpdated:new Date().toISOString()},vals);
+      tasks.unshift(t);changed=true;try{pushTask(t);}catch(e){}
+    }else{
+      var diff=Object.keys(vals).some(function(k){return String(t[k]==null?'':t[k])!==String(vals[k]==null?'':vals[k]);});
+      if(diff){Object.assign(t,vals,{lastUpdated:new Date().toISOString()});changed=true;try{pushTask(t);}catch(e){}}
+    }
+  });
+  if(changed){try{saveTasks();}catch(e){}}
+}
+function pm54SyncAll(){pm2.projects.forEach(pm54Sync);}
+(function(){
+  var _s=pm2Save;
+  pm2Save=function(){_s();try{pm54SyncAll();try{render();}catch(e){}}catch(e){console.log('sync',e);}};
+})();
+// reverse: team updates a milestone task -> schedule actuals (same validation)
+(function(){
+  var _st=saveTask;
+  saveTask=function(){
+    var id=editingId;
+    _st();
+    try{
+      var lnk=document.getElementById('f-ms');
+      if(!id){ /* new task: link handled below */ }
+      var t=id&&tasks.find(function(x){return x.taskId===id;});
+      if(t&&/^MS\|[^|]+\|[^|]+\|.*\|M$/.test(t.remarks||'')){t.category='Milestone';
+        var pr=t.remarks.split('|'),p=pmProj(pr[1]),key=pr[2];
+        if(!p)return;
+        var a=(p.act&&p.act[key])||{};
+        var s=t.actualStart||'',f=t.actualFinish||'';
+        if((t.status||'')==='Completed'&&!f)f=getToday();
+        if(f&&!s)s=f;
+        if(s===(a.start||'')&&f===(a.finish||''))return;
+        var bad=pm2Validate(p,key,s,f);
+        if(bad){showToast('Schedule not updated: '+bad);pm54Sync(p);try{render();}catch(e){}return;}
+        p.act=p.act||{};if(!s&&!f)delete p.act[key];else p.act[key]={start:s,finish:f};
+        pm2Save();showToast('Schedule updated from task ✓');
+      }
+    }catch(e){console.log('ms-sync',e);}
+  };
+})();
+// ---- Link to milestone on New Task
+(function(){
+  function ensure(){
+    var rem=document.getElementById('f-remarks');if(!rem||document.getElementById('f-ms'))return;
+    var row=document.createElement('div');row.className='field-row';row.id='f-ms-row';row.style.display='none';
+    row.innerHTML='<div class="field-label">Link to milestone (optional)</div><select class="field-input" id="f-ms"></select>';
+    rem.parentNode.parentNode.insertBefore(row,rem.parentNode);
+  }
+  function fill(){
+    ensure();var sel=document.getElementById('f-ms');if(!sel)return;
+    var pn=(document.getElementById('f-project')||{}).value;pm2Load();
+    var p=pm2.projects.find(function(x){return x.name===pn;});
+    var row=document.getElementById('f-ms-row');
+    if(!p){row.style.display='none';sel.innerHTML='';return;}
+    row.style.display='';
+    sel.innerHTML='<option value="">— none —</option>'+pm2Rows(p).filter(function(r){return r.key!=='LR';}).map(function(r){return '<option value="'+p.id+'|'+r.key+'|'+esc(r.name)+'">'+esc(r.name)+'</option>';}).join('');
+  }
+  var _opc=onProjectChange;onProjectChange=function(v){_opc(v);try{fill();}catch(e){}};
+  var _oa=openAdd;openAdd=function(){_oa.apply(this,arguments);try{fill();}catch(e){}};
+  var _st2=saveTask;
+  saveTask=function(){
+    try{
+      var sel=document.getElementById('f-ms'),rem=document.getElementById('f-remarks');
+      if(sel&&sel.value&&rem&&rem.value.indexOf('[MS|')<0&&!editingId){rem.value=(rem.value+'\n[MS|'+sel.value+'|L]').trim();}
+    }catch(e){}
+    _st2();
+  };
+})();
+// ---- overlay modes: Project Master (3 tabs) / Schedule (tracking)
+pm2ui.sub=pm2ui.sub||'info';
+openPM2=function(mode){
+  mode=mode==='master'?'master':'schedule';
+  closePM2();pm2Load();pm2ui.mode=mode;pm2ui.tab=mode==='master'?'projects':'tracking';if(mode==='master')pm2ui.pid=null;
+  var o=document.createElement('div');o.id='pm2-overlay';
+  o.innerHTML='<div class="pm-hdr"><button data-act="close">&#8592; Back</button><b>'+(mode==='master'?'Project Master':'Schedule')+'</b><button data-act="sync" title="Sync">&#8635;</button></div><div id="pm2-body"></div>';
+  document.body.appendChild(o);o.addEventListener('click',pm2Click);
+  pm2Render();pm2Pull(function(){pm54SyncAll();pm2Render();});
+};
+openProjMaster=function(){openPM2('master');};
+pm2Render=function(){
+  var o=document.getElementById('pm2-overlay');if(!o)return;
+  var body=document.getElementById('pm2-body');
+  body.innerHTML=pm2ui.mode==='master'?pm2ProjectsHTML():pm2TrackingHTML();
+};
+pm2ProjectViewHTML=function(p){
+  var rows=pm2Rows(p),own=isOwner(),s=p.site||{},b=p.bldg||{},ap=p.applic||{},g=pm2Progress(p);
+  var tabs=[['info','Project Info'],['site','Site &amp; Building'],['sched','Schedule']];
+  var h='<button class="pm-btn ghost" data-act="back" style="margin-bottom:10px">&#8592; All projects</button>';
+  h+='<div class="pm-tabs" style="border-radius:10px;overflow:hidden;margin-bottom:10px;border:1px solid #e2e8f0">'+tabs.map(function(t){return '<button data-act="sub" data-v="'+t[0]+'" class="'+(pm2ui.sub===t[0]?'on':'')+'">'+t[1]+'</button>';}).join('')+'</div>';
+  function kv(k,v){return '<tr><td style="color:#64748b;padding:5px 0;width:48%">'+k+'</td><td style="font-weight:700">'+(v===''||v==null?'–':esc(String(v)))+'</td></tr>';}
+  if(pm2ui.sub==='info'){
+    h+='<div class="pm-card"><table style="width:100%;font-size:13px;border-collapse:collapse">'+kv('Project',p.name)+kv('Building type',p.type==='HR'?'High Rise':'Non-High Rise')+kv('Land Registration',pmFmt(p.landReg))
+      +(p.type==='HR'?kv('Forest NOC (HACA)',ap.haca?'Yes':'No')+kv('Geo &amp; Mines NOC',ap.geo?'Yes':'No')+kv('RDO NOC',ap.rdo?'Yes':'No'):'')
+      +kv('Stage',projectStage(p.name))+kv('Progress',g.done+'/'+g.total+' milestones')+'</table></div>';
+  }else if(pm2ui.sub==='site'){
+    h+='<div class="pm-card"><div class="pm-sec" style="margin-top:0">Site</div><table style="width:100%;font-size:13px;border-collapse:collapse">'+kv('Land extent (cents)',s.extent)+kv('SF Nos',s.sfNos)+kv('Ward',s.ward)+kv('Block',s.block)+kv('CCMC Zone',s.zone)+kv('Village',s.village)+kv('Local body',s.localBody)+kv('Co-ordinates',s.coords)+'</table>'
+      +'<div class="pm-sec">Building</div><table style="width:100%;font-size:13px;border-collapse:collapse">'+kv('Built-up area (sq ft)',b.bua)+kv('FSI area (sq ft)',b.fsiArea)+kv('FSI',b.fsi)+kv('Floors',b.floors)+kv('Total units',b.units)+kv('1 BHK',b.b1)+kv('2 BHK',b.b2)+kv('3 BHK',b.b3)+kv('Car park (total)',b.carPark)+'</table></div>';
+  }else{
+    h+='<div style="font-size:11px;color:#64748b;margin-bottom:6px">Planned schedule generated from Land Registration. Actual dates are entered under the Schedule menu.</div>'+pm2ScheduleTable(p,rows,true);
+  }
+  if(own)h+='<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><button class="pm-btn gold" data-act="edit" data-id="'+p.id+'">Edit master</button><button class="pm-btn ghost" data-act="durs" data-id="'+p.id+'">Durations</button><button class="pm-btn red" data-act="del" data-id="'+p.id+'">Delete</button></div>';
+  return h;
+};
+(function(){
+  var _c=pm2Click;
+  pm2Click=function(e){
+    var t=e.target.closest&&e.target.closest('[data-act]');
+    if(t&&t.getAttribute('data-act')==='sub'){pm2ui.sub=t.getAttribute('data-v');pm2Render();return;}
+    _c(e);
+  };
+})();
+// ---- Reports menu: add schedule reports as tabs
+(function(){
+  var strip=function(h){return h.replace(/^<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">[\s\S]*?<\/div>/,'');};
+  var _r=renderReportTab;
+  renderReportTab=function(){
+    var m={pstatus:'status',pmile:'milestone',pdetails:'details'};
+    if(m[currentReportTab]){
+      pm2Load();pm2ui.rep=m[currentReportTab];
+      var b=document.getElementById('report-body');if(b)b.innerHTML=strip(pm2ReportsHTML());return;
+    }
+    _r();
+  };
+  function addTabs(){
+    var base=document.getElementById('rt-summary');if(!base||document.getElementById('rt-pstatus'))return;
+    [['pstatus','Project Status'],['pmile','Milestone'],['pdetails','Project Details']].forEach(function(x){
+      var b=base.cloneNode(true);b.id='rt-'+x[0];b.textContent=x[1];b.setAttribute('onclick',"setReportTab('"+x[0]+"',this)");
+      base.parentNode.insertBefore(b,document.getElementById('rt-approval')||null);
+    });
+  }
+  addTabs();
+  var rb=document.getElementById('report-body');
+  if(rb){
+    rb.addEventListener('change',function(ev){var t=ev.target,a=t.getAttribute&&t.getAttribute('data-act');
+      if(a==='reppick'){pm2ui.pid=t.value;renderReportTab();}if(a==='repms'){pm2ui.repMs=t.value;renderReportTab();}});
+  }
+})();
+// ---- sync milestone tasks once on load
+setTimeout(function(){try{if(typeof categories!=='undefined'&&categories.indexOf('Milestone')<0){categories.push('Milestone');saveCategories();}pm2Load();pm54SyncAll();}catch(e){}},1500);
+
 // SERVICE WORKER — offline cache (real Safari only)
 // ═══════════════════════════════════════════
 (function(){
